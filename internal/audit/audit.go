@@ -78,7 +78,7 @@ func (n *Notifier) run() {
 			for {
 				select {
 				case event := <-n.events:
-					go n.dispatch(event)
+					n.wg.Go(func() { n.dispatch(event) })
 				case <-deadline:
 					return
 				default:
