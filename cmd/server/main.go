@@ -7,7 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log/slog"
+	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,7 +17,7 @@ import (
 	"github.com/Gilfoyle3301/gometrics/internal/audit"
 	"github.com/Gilfoyle3301/gometrics/internal/config/server"
 	"github.com/Gilfoyle3301/gometrics/internal/handler"
-	"github.com/Gilfoyle3301/gometrics/internal/middlware"
+	"github.com/Gilfoyle3301/gometrics/internal/middleware"
 	models "github.com/Gilfoyle3301/gometrics/internal/model"
 	"github.com/Gilfoyle3301/gometrics/internal/shared"
 	"github.com/Gilfoyle3301/gometrics/migrations"
@@ -53,10 +53,12 @@ var (
 const shutdownTimeout = 5 * time.Second
 
 func main() {
-	run()
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
 }
 
-func run() {
+func run() (retErr error) {
 	fmt.Print(shared.FormatBuildInfo(buildVersion, buildDate, buildCommit))
 
 	flag.StringVar(configFile, "config", "", "path to JSON configuration file (alias of -c)")
@@ -65,8 +67,7 @@ func run() {
 	cfg := server.NewConfig()
 
 	if err := env.Parse(cfg); err != nil {
-		slog.Error("failed to parse config", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("parse config: %w", err)
 	}
 
 	explicit := make(map[string]bool)
@@ -77,14 +78,12 @@ func run() {
 	configPath := shared.Resolve(explicit["c"] || explicit["config"], *configFile, cfg.Config, nil)
 	fileCfg, err := server.LoadFileConfig(configPath)
 	if err != nil {
-		slog.Error("failed to load config file", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("load config file: %w", err)
 	}
 
 	fileStoreInterval, err := shared.IntervalPtrSeconds(fileCfg.StoreInterval)
 	if err != nil {
-		slog.Error("invalid store_interval in config file", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("invalid store_interval in config file: %w", err)
 	}
 
 	addr := shared.Resolve(explicit["a"], *address, cfg.Address, fileCfg.Address)
@@ -102,7 +101,7 @@ func run() {
 
 	logger, err := zap.NewDevelopment()
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("init logger: %w", err)
 	}
 	defer logger.Sync()
 	sg := logger.Sugar()
@@ -111,14 +110,12 @@ func run() {
 	if cryptoKeyPath != "" {
 		privKey, err = shared.LoadPrivateKey(cryptoKeyPath)
 		if err != nil {
-			sg.Errorw("failed to load crypto key", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("load crypto key: %w", err)
 		}
 	}
 
 	if saveIntervalSec < 0 {
-		slog.Error("store interval must not be negative")
-		os.Exit(1)
+		return errors.New("store interval must not be negative")
 	}
 
 	saveInterval := time.Duration(saveIntervalSec) * time.Second
@@ -129,26 +126,23 @@ func run() {
 	case dataBaseDSN != "":
 		dbpool, err := pgxpool.New(ctx, dataBaseDSN)
 		if err != nil {
-			sg.Error("failed to connect to database", zap.Error(err))
-			return
+			return fmt.Errorf("connect to database: %w", err)
 		}
 		defer dbpool.Close()
 
 		if err := applyMigrations(dataBaseDSN); err != nil {
-			sg.Error("failed to apply migrations", zap.Error(err))
-			return
+			return fmt.Errorf("apply migrations: %w", err)
 		}
 
 		storage = models.NewDBStorage(dbpool)
 
 		dbh := handler.NewDBHandler(dbpool, sg)
-		r.Handle("/ping", middlware.LoggerMiddlware(http.HandlerFunc(dbh.Ping), sg)).Methods("GET")
+		r.Handle("/ping", middleware.LoggerMiddleware(http.HandlerFunc(dbh.Ping), sg)).Methods("GET")
 
 	case storagePath != "":
 		fileStore, err := models.NewFileStorage(models.NewMemStorage(), storagePath, needRestore)
 		if err != nil {
-			sg.Errorw("failed to init file storage", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("init file storage: %w", err)
 		}
 
 		fileStore.StartSync(saveInterval, func(err error) {
@@ -161,12 +155,21 @@ func run() {
 		storage = models.NewMemStorage()
 	}
 
+	// финальный сброс: для файлового хранилища это последние метрики за интервал
+	defer func() {
+		if cerr := storage.Close(); cerr != nil {
+			sg.Errorw("failed to close storage", "error", cerr)
+			if retErr == nil {
+				retErr = cerr
+			}
+		}
+	}()
+
 	var observers []audit.Observer
 	if auditFilePath != "" {
 		fileObserver, err := audit.NewFileObserver(auditFilePath)
 		if err != nil {
-			sg.Errorw("failed to init audit file observer", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("init audit file observer: %w", err)
 		}
 		observers = append(observers, fileObserver)
 	}
@@ -177,16 +180,24 @@ func run() {
 	var notifier *audit.Notifier
 	if len(observers) > 0 {
 		notifier = audit.NewNotifier(sg, observers...)
-		defer notifier.Close()
+		defer func() {
+			if cerr := notifier.Close(); cerr != nil {
+				sg.Errorw("failed to close audit notifier", "error", cerr)
+			}
+		}()
 	}
 
-	handle := handler.New(storage, sg, handler.WithAudit(notifier))
+	var opts []handler.Option
+	if notifier != nil {
+		opts = append(opts, handler.WithAudit(notifier))
+	}
+	handle := handler.New(storage, sg, opts...)
 
-	updateParam := middlware.LoggerMiddlware(middlware.Decompress(http.HandlerFunc(handle.UpdateMetrics)), sg)
-	updateJSON := middlware.LoggerMiddlware(middlware.Decompress(http.HandlerFunc(handle.UpdateMetric)), sg)
-	updateBatch := middlware.LoggerMiddlware(middlware.Decompress(http.HandlerFunc(handle.UpdateMetricsBatch)), sg)
-	getParam := middlware.LoggerMiddlware(middlware.Decompress(http.HandlerFunc(handle.GetMetrics)), sg)
-	getJSON := middlware.LoggerMiddlware(middlware.Decompress(http.HandlerFunc(handle.GetMetric)), sg)
+	updateParam := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.UpdateMetrics)), sg)
+	updateJSON := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.UpdateMetric)), sg)
+	updateBatch := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.UpdateMetricsBatch)), sg)
+	getParam := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.GetMetrics)), sg)
+	getJSON := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.GetMetric)), sg)
 
 	r.Handle("/update/{type}/{name}/{value}", updateParam).Methods("POST")
 	r.Handle("/update", updateJSON).Methods("POST")
@@ -197,13 +208,13 @@ func run() {
 	r.Handle("/value", getJSON).Methods("POST")
 	r.Handle("/value/", getJSON).Methods("POST")
 
-	r.Handle("/", middlware.LoggerMiddlware(http.HandlerFunc(handle.MainPage), sg)).Methods("GET")
+	r.Handle("/", middleware.LoggerMiddleware(http.HandlerFunc(handle.MainPage), sg)).Methods("GET")
 
 	var root http.Handler = r
-	root = middlware.DecryptMiddlware(root, privKey)
-	root = middlware.RequestHashMiddlware(root, key, requireSignature)
-	root = middlware.GunZipMiddlware(root)
-	root = middlware.ResponseHashMiddlware(root, key)
+	root = middleware.DecryptMiddleware(root, privKey)
+	root = middleware.RequestHashMiddleware(root, key, requireSignature)
+	root = middleware.GunZipMiddleware(root)
+	root = middleware.ResponseHashMiddleware(root, key)
 
 	srv := &http.Server{Addr: addr, Handler: root}
 
@@ -220,8 +231,7 @@ func run() {
 	select {
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {
-			sg.Errorw("server failed", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("server failed: %w", err)
 		}
 	case <-signalCtx.Done():
 		sg.Infow("shutdown signal received")
@@ -237,11 +247,7 @@ func run() {
 		sg.Errorw("graceful shutdown failed", "error", err)
 	}
 
-	// финальный сброс: для файлового хранилища это последние метрики за интервал
-	if err := storage.Close(); err != nil {
-		sg.Errorw("failed to close storage", "error", err)
-		os.Exit(1)
-	}
+	return nil
 }
 
 func applyMigrations(dsn string) error {

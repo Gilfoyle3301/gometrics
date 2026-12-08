@@ -1,4 +1,4 @@
-package middlware
+package middleware
 
 import (
 	"bytes"
@@ -22,8 +22,8 @@ func echoHandler() http.Handler {
 	})
 }
 
-func TestDecryptMiddlwareNilKeyPassthrough(t *testing.T) {
-	h := DecryptMiddlware(echoHandler(), nil)
+func TestDecryptMiddlewareNilKeyPassthrough(t *testing.T) {
+	h := DecryptMiddleware(echoHandler(), nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/update", bytes.NewReader([]byte("plain body")))
 	w := httptest.NewRecorder()
@@ -33,14 +33,14 @@ func TestDecryptMiddlwareNilKeyPassthrough(t *testing.T) {
 	assert.Equal(t, "plain body", w.Body.String())
 }
 
-func TestDecryptMiddlwareDecryptsBody(t *testing.T) {
+func TestDecryptMiddlewareDecryptsBody(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
 	encrypted, err := shared.EncryptRSA(&key.PublicKey, []byte(`{"id":"Alloc","type":"gauge"}`))
 	require.NoError(t, err)
 
-	h := DecryptMiddlware(echoHandler(), key)
+	h := DecryptMiddleware(echoHandler(), key)
 	req := httptest.NewRequest(http.MethodPost, "/update", bytes.NewReader(encrypted))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -50,11 +50,11 @@ func TestDecryptMiddlwareDecryptsBody(t *testing.T) {
 	assert.EqualValues(t, len(`{"id":"Alloc","type":"gauge"}`), req.ContentLength)
 }
 
-func TestDecryptMiddlwareBadCiphertext(t *testing.T) {
+func TestDecryptMiddlewareBadCiphertext(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
-	h := DecryptMiddlware(echoHandler(), key)
+	h := DecryptMiddleware(echoHandler(), key)
 	req := httptest.NewRequest(http.MethodPost, "/update", bytes.NewReader([]byte("garbage")))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -62,11 +62,11 @@ func TestDecryptMiddlwareBadCiphertext(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
-func TestDecryptMiddlwareEmptyBodyPassthrough(t *testing.T) {
+func TestDecryptMiddlewareEmptyBodyPassthrough(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
-	h := DecryptMiddlware(echoHandler(), key)
+	h := DecryptMiddleware(echoHandler(), key)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)

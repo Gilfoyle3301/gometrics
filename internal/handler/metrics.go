@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/Gilfoyle3301/gometrics/internal/audit"
 	models "github.com/Gilfoyle3301/gometrics/internal/model"
 	"github.com/Gilfoyle3301/gometrics/internal/templates"
 	"github.com/gorilla/mux"
@@ -32,22 +31,28 @@ type PageData struct {
 	CounterCount int
 }
 
+type AuditNotifier interface {
+	Notify(metricNames []string, ipAddress string)
+}
+
 // Handler — HTTP-хендлеры метрик: приём обновлений, выдача значений
 // и главная страница со сводкой.
 type Handler struct {
 	storage models.Storage
 	logger  *zap.SugaredLogger
-	audit   *audit.Notifier
+	audit   AuditNotifier
 }
 
 // Option настраивает Handler при создании.
 type Option func(*Handler)
 
 // WithAudit возвращает опцию, подключающую нотификатор аудита.
-// nil отключает аудит: Notify на nil-Notifier безопасен.
-func WithAudit(n *audit.Notifier) Option {
+// nil отключает аудит.
+func WithAudit(n AuditNotifier) Option {
 	return func(h *Handler) {
-		h.audit = n
+		if n != nil {
+			h.audit = n
+		}
 	}
 }
 
@@ -116,7 +121,9 @@ func (h *Handler) UpdateMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.audit.Notify([]string{metricName}, clientIP(r))
+	if h.audit != nil {
+		h.audit.Notify([]string{metricName}, clientIP(r))
+	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -147,7 +154,9 @@ func (h *Handler) UpdateMetric(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.audit.Notify([]string{metric.ID}, clientIP(r))
+	if h.audit != nil {
+		h.audit.Notify([]string{metric.ID}, clientIP(r))
+	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -189,7 +198,9 @@ func (h *Handler) UpdateMetricsBatch(w http.ResponseWriter, r *http.Request) {
 	for i := range batch {
 		names = append(names, batch[i].ID)
 	}
-	h.audit.Notify(names, clientIP(r))
+	if h.audit != nil {
+		h.audit.Notify(names, clientIP(r))
+	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

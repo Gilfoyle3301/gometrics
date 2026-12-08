@@ -1,4 +1,4 @@
-package middlware
+package middleware
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ import (
 // выедает память процесса.
 const maxRequestBodySize = 10 << 20 // 10 MiB
 
-// RequestHashMiddlware проверяет подпись входящего запроса. Проверка включается
+// RequestHashMiddleware проверяет подпись входящего запроса. Проверка включается
 // только при заданном ключе.
 //
 // По умолчанию запрос без заголовка подписи проходит: автотест 14-го инкремента
@@ -24,7 +24,7 @@ const maxRequestBodySize = 10 << 20 // 10 MiB
 //
 // Тело читается целиком до мидлвара декомпрессии, поэтому хеш считается
 // от исходных байтов запроса — тех же, что подписывает агент.
-func RequestHashMiddlware(h http.Handler, key string, strict bool) http.Handler {
+func RequestHashMiddleware(h http.Handler, key string, strict bool) http.Handler {
 	if key == "" {
 		return h
 	}
@@ -55,10 +55,10 @@ func RequestHashMiddlware(h http.Handler, key string, strict bool) http.Handler 
 	})
 }
 
-// ResponseHashMiddlware подписывает тело ответа заголовком подписи.
+// ResponseHashMiddleware подписывает тело ответа заголовком подписи.
 // Ответ буферизуется целиком: хеш можно посчитать только от всего тела,
 // а заголовки приходится отправлять раньше тела.
-func ResponseHashMiddlware(h http.Handler, key string) http.Handler {
+func ResponseHashMiddleware(h http.Handler, key string) http.Handler {
 	if key == "" {
 		return h
 	}

@@ -1,4 +1,4 @@
-package middlware
+package middleware
 
 import (
 	"bytes"
@@ -9,11 +9,11 @@ import (
 	"github.com/Gilfoyle3301/gometrics/internal/shared"
 )
 
-// DecryptMiddlware расшифровывает тело запроса приватным RSA-ключом.
+// DecryptMiddleware расшифровывает тело запроса приватным RSA-ключом.
 // Мидлвар должен стоять после проверки подписи: HashSHA256 считается
 // от шифртекста — тех же байт, что отправил агент. При nil-ключе
 // запросы проходят без изменений.
-func DecryptMiddlware(h http.Handler, key *rsa.PrivateKey) http.Handler {
+func DecryptMiddleware(h http.Handler, key *rsa.PrivateKey) http.Handler {
 	if key == nil {
 		return h
 	}

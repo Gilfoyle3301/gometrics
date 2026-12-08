@@ -1,6 +1,6 @@
-// Package middlware содержит HTTP-мидлвары сервера: логирование запросов,
+// Package middleware содержит HTTP-мидлвары сервера: логирование запросов,
 // gzip-сжатие ответов и распаковку тел, проверку и простановку SHA256-подписи.
-package middlware
+package middleware
 
 import (
 	"net/http"
@@ -10,9 +10,9 @@ import (
 	"go.uber.org/zap"
 )
 
-// LoggerMiddlware логирует каждый запрос: метод, путь, статус, размер ответа,
+// LoggerMiddleware логирует каждый запрос: метод, путь, статус, размер ответа,
 // длительность и данные клиента.
-func LoggerMiddlware(h http.Handler, logger *zap.SugaredLogger) http.Handler {
+func LoggerMiddleware(h http.Handler, logger *zap.SugaredLogger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 

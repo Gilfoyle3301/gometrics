@@ -1,4 +1,4 @@
-package middlware
+package middleware
 
 import (
 	"compress/gzip"
@@ -12,8 +12,8 @@ import (
 	"go.uber.org/zap"
 )
 
-func TestGunZipMiddlwareWithoutGzip(t *testing.T) {
-	h := GunZipMiddlware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestGunZipMiddlewareWithoutGzip(t *testing.T) {
+	h := GunZipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
 	}))
@@ -27,8 +27,8 @@ func TestGunZipMiddlwareWithoutGzip(t *testing.T) {
 	assert.Equal(t, "OK", w.Body.String())
 }
 
-func TestGunZipMiddlwareWithGzip(t *testing.T) {
-	h := GunZipMiddlware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestGunZipMiddlewareWithGzip(t *testing.T) {
+	h := GunZipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
 	}))
@@ -50,9 +50,9 @@ func TestGunZipMiddlwareWithGzip(t *testing.T) {
 	assert.Equal(t, "OK", string(body))
 }
 
-func TestLoggerMiddlware(t *testing.T) {
+func TestLoggerMiddleware(t *testing.T) {
 	logger := zap.NewNop().Sugar()
-	h := LoggerMiddlware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := LoggerMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte("OK"))
 	}), logger)

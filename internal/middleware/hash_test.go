@@ -1,4 +1,4 @@
-package middlware
+package middleware
 
 import (
 	"io"
@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRequestHashMiddlware(t *testing.T) {
+func TestRequestHashMiddleware(t *testing.T) {
 	const key = "secret"
 
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +22,7 @@ func TestRequestHashMiddlware(t *testing.T) {
 	})
 
 	t.Run("valid hash passes and body stays intact", func(t *testing.T) {
-		h := RequestHashMiddlware(inner, key, false)
+		h := RequestHashMiddleware(inner, key, false)
 
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("payload"))
 		req.Header.Set(shared.HashHeader, shared.CalcHash([]byte("payload"), key))
@@ -35,7 +35,7 @@ func TestRequestHashMiddlware(t *testing.T) {
 	})
 
 	t.Run("invalid hash is rejected", func(t *testing.T) {
-		h := RequestHashMiddlware(inner, key, false)
+		h := RequestHashMiddleware(inner, key, false)
 
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("payload"))
 		req.Header.Set(shared.HashHeader, "deadbeef")
@@ -50,7 +50,7 @@ func TestRequestHashMiddlware(t *testing.T) {
 	// с ключом запросы без HashSHA256 и ждёт 200/404. Жёсткое отклонение
 	// неподписанных запросов по умолчанию ломает приёмку — для него есть strict.
 	t.Run("request without hash header passes unless strict mode is on", func(t *testing.T) {
-		h := RequestHashMiddlware(inner, key, false)
+		h := RequestHashMiddleware(inner, key, false)
 
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("payload"))
 		rec := httptest.NewRecorder()
@@ -62,7 +62,7 @@ func TestRequestHashMiddlware(t *testing.T) {
 	})
 
 	t.Run("strict mode rejects request without hash header", func(t *testing.T) {
-		h := RequestHashMiddlware(inner, key, true)
+		h := RequestHashMiddleware(inner, key, true)
 
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("payload"))
 		rec := httptest.NewRecorder()
@@ -73,7 +73,7 @@ func TestRequestHashMiddlware(t *testing.T) {
 	})
 
 	t.Run("strict mode accepts valid hash", func(t *testing.T) {
-		h := RequestHashMiddlware(inner, key, true)
+		h := RequestHashMiddleware(inner, key, true)
 
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("payload"))
 		req.Header.Set(shared.HashHeader, shared.CalcHash([]byte("payload"), key))
@@ -86,7 +86,7 @@ func TestRequestHashMiddlware(t *testing.T) {
 	})
 
 	t.Run("empty key disables the check", func(t *testing.T) {
-		h := RequestHashMiddlware(inner, "", false)
+		h := RequestHashMiddleware(inner, "", false)
 
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("payload"))
 		req.Header.Set(shared.HashHeader, "deadbeef")
@@ -98,7 +98,7 @@ func TestRequestHashMiddlware(t *testing.T) {
 	})
 
 	t.Run("oversized body is rejected", func(t *testing.T) {
-		h := RequestHashMiddlware(inner, key, false)
+		h := RequestHashMiddleware(inner, key, false)
 
 		body := strings.Repeat("x", maxRequestBodySize+1)
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
@@ -111,7 +111,7 @@ func TestRequestHashMiddlware(t *testing.T) {
 	})
 }
 
-func TestResponseHashMiddlware(t *testing.T) {
+func TestResponseHashMiddleware(t *testing.T) {
 	const key = "secret"
 
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +121,7 @@ func TestResponseHashMiddlware(t *testing.T) {
 	})
 
 	t.Run("signs response and preserves status and headers", func(t *testing.T) {
-		h := ResponseHashMiddlware(inner, key)
+		h := ResponseHashMiddleware(inner, key)
 
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -133,7 +133,7 @@ func TestResponseHashMiddlware(t *testing.T) {
 	})
 
 	t.Run("empty key adds no header", func(t *testing.T) {
-		h := ResponseHashMiddlware(inner, "")
+		h := ResponseHashMiddleware(inner, "")
 
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
