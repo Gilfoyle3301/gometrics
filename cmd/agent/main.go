@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,6 +31,7 @@ type Agent struct {
 	server    string
 	key       string
 	rateLimit int
+	realIP    string
 	publicKey *rsa.PublicKey
 }
 
@@ -38,8 +40,36 @@ func NewAgent(serverURL, key string, rateLimit int) *Agent {
 		server:    serverURL,
 		key:       key,
 		rateLimit: rateLimit,
+		realIP:    localIP(serverURL),
 		storage:   models.NewMemStorage(),
 	}
+}
+
+func localIP(serverURL string) string {
+	u, err := url.Parse(serverURL)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+
+	addr := net.JoinHostPort(u.Hostname(), port)
+	conn, err := net.Dial("udp4", addr)
+	if err != nil {
+		conn, err = net.Dial("udp", addr)
+		if err != nil {
+			return ""
+		}
+	}
+	defer conn.Close()
+
+	return conn.LocalAddr().(*net.UDPAddr).IP.String()
 }
 
 // WithPublicKey подключает публичный RSA-ключ: тела запросов к серверу
@@ -160,6 +190,9 @@ func (a *Agent) sendMetric(ctx context.Context, client *http.Client, m models.Me
 				return err
 			}
 			req.Header.Set("Content-Type", "application/json")
+			if a.realIP != "" {
+				req.Header.Set(shared.RealIPHeader, a.realIP)
+			}
 			if a.key != "" {
 				req.Header.Set(shared.HashHeader, shared.CalcHash(payload, a.key))
 			}

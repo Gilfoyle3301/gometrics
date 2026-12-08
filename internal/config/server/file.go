@@ -22,6 +22,7 @@ type FileConfig struct {
 	SignatureRequired *bool   `json:"signature_required"`
 	AuditFile         *string `json:"audit_file"`
 	AuditURL          *string `json:"audit_url"`
+	TrustedSubnet     *string `json:"trusted_subnet"`
 }
 
 // LoadFileConfig читает JSON-конфигурацию сервера из файла path.
