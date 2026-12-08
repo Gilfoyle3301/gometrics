@@ -21,7 +21,8 @@ func TestLoadFileConfigAllFields(t *testing.T) {
 		"signature_required": true,
 		"audit_file": "/tmp/audit.log",
 		"audit_url": "http://localhost:9999/audit",
-		"trusted_subnet": "192.168.1.0/24"
+		"trusted_subnet": "192.168.1.0/24",
+		"grpc_address": "localhost:9090"
 	}`
 	path := filepath.Join(t.TempDir(), "config.json")
 	require.NoError(t, os.WriteFile(path, []byte(data), 0o644))
@@ -51,6 +52,8 @@ func TestLoadFileConfigAllFields(t *testing.T) {
 	assert.Equal(t, "http://localhost:9999/audit", *cfg.AuditURL)
 	require.NotNil(t, cfg.TrustedSubnet)
 	assert.Equal(t, "192.168.1.0/24", *cfg.TrustedSubnet)
+	require.NotNil(t, cfg.GRPCAddress)
+	assert.Equal(t, "localhost:9090", *cfg.GRPCAddress)
 }
 
 func TestLoadFileConfigEmptyPath(t *testing.T) {

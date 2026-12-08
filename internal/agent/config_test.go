@@ -16,6 +16,7 @@ func TestNewConfig(t *testing.T) {
 	assert.Nil(t, cfg.PollInterval)
 	assert.Nil(t, cfg.Key)
 	assert.Nil(t, cfg.RateLimit)
+	assert.Nil(t, cfg.GRPCAddress)
 }
 
 func TestNormalizeAddress(t *testing.T) {
