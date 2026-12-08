@@ -19,6 +19,7 @@ func TestNewConfig(t *testing.T) {
 	assert.Nil(t, cfg.DatabaseDSN)
 	assert.Nil(t, cfg.Key)
 	assert.Nil(t, cfg.TrustedSubnet)
+	assert.Nil(t, cfg.GRPCAddress)
 }
 
 func TestConfigTrustedSubnetEnv(t *testing.T) {
@@ -34,4 +35,13 @@ func TestConfigTrustedSubnetEnvUnset(t *testing.T) {
 	cfg := NewConfig()
 	require.NoError(t, env.Parse(cfg))
 	assert.Nil(t, cfg.TrustedSubnet)
+}
+
+func TestConfigGRPCAddressEnv(t *testing.T) {
+	t.Setenv("GRPC_ADDRESS", "localhost:9090")
+
+	cfg := NewConfig()
+	require.NoError(t, env.Parse(cfg))
+	require.NotNil(t, cfg.GRPCAddress)
+	assert.Equal(t, "localhost:9090", *cfg.GRPCAddress)
 }

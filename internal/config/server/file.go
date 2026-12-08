@@ -23,6 +23,7 @@ type FileConfig struct {
 	AuditFile         *string `json:"audit_file"`
 	AuditURL          *string `json:"audit_url"`
 	TrustedSubnet     *string `json:"trusted_subnet"`
+	GRPCAddress       *string `json:"grpc_address"`
 }
 
 // LoadFileConfig читает JSON-конфигурацию сервера из файла path.

@@ -24,6 +24,8 @@ import (
 	"github.com/caarlos0/env/v11"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/mem"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 type Agent struct {
@@ -33,6 +35,7 @@ type Agent struct {
 	rateLimit int
 	realIP    string
 	publicKey *rsa.PublicKey
+	grpcConn  *grpc.ClientConn
 }
 
 func NewAgent(serverURL, key string, rateLimit int) *Agent {
@@ -76,6 +79,11 @@ func localIP(serverURL string) string {
 // шифруются, а подпись HashSHA256 считается от шифртекста.
 func (a *Agent) WithPublicKey(pub *rsa.PublicKey) *Agent {
 	a.publicKey = pub
+	return a
+}
+
+func (a *Agent) WithGRPCConn(conn *grpc.ClientConn) *Agent {
+	a.grpcConn = conn
 	return a
 }
 
@@ -234,6 +242,10 @@ func (a *Agent) reportMetrics(ctx context.Context, client *http.Client) {
 		return
 	}
 
+	if a.sendBatchGRPC(ctx, metrics) {
+		return
+	}
+
 	jobs := make(chan models.Metrics, len(metrics))
 
 	var wg sync.WaitGroup
@@ -262,6 +274,7 @@ var (
 	keyFlag        *string
 	rateLimit      *int
 	cryptoKey      *string
+	grpcAddress    *string
 	configFile     *string
 )
 
@@ -278,8 +291,10 @@ func init() {
 	keyFlag = flag.String("k", "", "secret key for data signing")
 	rateLimit = flag.Int("l", 1, "max number of concurrent requests to the server")
 	cryptoKey = flag.String("crypto-key", "", "path to RSA public key PEM for encrypting requests")
+	grpcAddress = flag.String("grpc-a", "", "gRPC server address (default: host and port of -a)")
 	configFile = flag.String("c", "", "path to JSON configuration file")
 	flag.StringVar(configFile, "config", "", "path to JSON configuration file (alias of -c)")
+	flag.StringVar(grpcAddress, "grpc-address", "", "gRPC server address (alias of -grpc-a)")
 }
 
 func main() {
@@ -327,6 +342,7 @@ func run() {
 	rIntervalSec := shared.Resolve(explicit["r"], *reportInterval, cfg.ReportInterval, fileReportInterval)
 	limit := shared.Resolve(explicit["l"], *rateLimit, cfg.RateLimit, fileCfg.RateLimit)
 	cryptoKeyPath := shared.Resolve(explicit["crypto-key"], *cryptoKey, cfg.CryptoKey, fileCfg.CryptoKey)
+	grpcAddr := shared.Resolve(explicit["grpc-a"] || explicit["grpc-address"], *grpcAddress, cfg.GRPCAddress, fileCfg.GRPCAddress)
 
 	if pIntervalSec <= 0 || rIntervalSec <= 0 {
 		slog.Error("intervals must be positive")
@@ -350,7 +366,18 @@ func run() {
 		}
 	}
 
-	a := NewAgent(addr, key, limit).WithPublicKey(pubKey)
+	grpcTargetAddr := grpcAddr
+	if grpcTargetAddr == "" {
+		grpcTargetAddr = addr
+	}
+	grpcConn, err := grpc.NewClient(grpcTarget(grpcTargetAddr), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		slog.Error("failed to create grpc client", "error", err)
+		os.Exit(1)
+	}
+	defer grpcConn.Close()
+
+	a := NewAgent(addr, key, limit).WithPublicKey(pubKey).WithGRPCConn(grpcConn)
 
 	client := &http.Client{
 		Timeout: 10 * time.Second,
