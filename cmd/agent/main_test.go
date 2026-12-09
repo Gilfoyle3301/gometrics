@@ -489,3 +489,40 @@ func TestSendMetricsEncrypted(t *testing.T) {
 	require.NotNil(t, received[0].Value)
 	assert.Equal(t, 123.45, *received[0].Value)
 }
+
+func TestSendMetricsRealIPHeader(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		realIPs []string
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		realIPs = append(realIPs, r.Header.Get("X-Real-IP"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	a := NewAgent(server.URL, "", 1)
+	a.updateGauge("Alloc", 123.45)
+
+	client := &http.Client{Timeout: time.Second}
+	a.reportMetrics(context.Background(), client)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, realIPs, 1)
+	assert.Equal(t, "127.0.0.1", realIPs[0],
+		"request must carry the local IP used to reach the server")
+}
+
+func TestLocalIP(t *testing.T) {
+	assert.Equal(t, "127.0.0.1", localIP("http://127.0.0.1:8080"))
+	assert.Equal(t, "127.0.0.1", localIP("http://localhost:8080"))
+	assert.Equal(t, "127.0.0.1", localIP("http://127.0.0.1"))
+	assert.Equal(t, "127.0.0.1", localIP("https://127.0.0.1"))
+	assert.Empty(t, localIP("http://nonexistent.invalid:8080"))
+	assert.Empty(t, localIP("://"))
+	assert.Empty(t, localIP(""))
+}

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -40,6 +41,7 @@ var (
 	auditFile       = flag.String("audit-file", "", "path to audit log file")
 	auditURL        = flag.String("audit-url", "", "URL to send audit events")
 	cryptoKey       = flag.String("crypto-key", "", "path to RSA private key PEM for decrypting request bodies")
+	trustedSubnet   = flag.String("t", "", "trusted subnet CIDR for incoming metrics")
 	configFile      = flag.String("c", "", "path to JSON configuration file")
 )
 
@@ -96,6 +98,7 @@ func run() (retErr error) {
 	auditFilePath := shared.Resolve(explicit["audit-file"], *auditFile, cfg.AuditFile, fileCfg.AuditFile)
 	auditURLValue := shared.Resolve(explicit["audit-url"], *auditURL, cfg.AuditURL, fileCfg.AuditURL)
 	cryptoKeyPath := shared.Resolve(explicit["crypto-key"], *cryptoKey, cfg.CryptoKey, fileCfg.CryptoKey)
+	trustedSubnetCIDR := shared.Resolve(explicit["t"], *trustedSubnet, cfg.TrustedSubnet, fileCfg.TrustedSubnet)
 
 	ctx := context.Background()
 
@@ -111,6 +114,14 @@ func run() (retErr error) {
 		privKey, err = shared.LoadPrivateKey(cryptoKeyPath)
 		if err != nil {
 			return fmt.Errorf("load crypto key: %w", err)
+		}
+	}
+
+	var trustedNet *net.IPNet
+	if trustedSubnetCIDR != "" {
+		_, trustedNet, err = net.ParseCIDR(trustedSubnetCIDR)
+		if err != nil {
+			return fmt.Errorf("invalid trusted subnet: %w", err)
 		}
 	}
 
@@ -198,6 +209,10 @@ func run() (retErr error) {
 	updateBatch := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.UpdateMetricsBatch)), sg)
 	getParam := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.GetMetrics)), sg)
 	getJSON := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.GetMetric)), sg)
+
+	updateParam = middleware.TrustedSubnetMiddleware(updateParam, trustedNet)
+	updateJSON = middleware.TrustedSubnetMiddleware(updateJSON, trustedNet)
+	updateBatch = middleware.TrustedSubnetMiddleware(updateBatch, trustedNet)
 
 	r.Handle("/update/{type}/{name}/{value}", updateParam).Methods("POST")
 	r.Handle("/update", updateJSON).Methods("POST")

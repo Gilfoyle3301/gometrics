@@ -11,6 +11,8 @@ import (
 // HashHeader — имя HTTP-заголовка с SHA256-подписью тела.
 const HashHeader = "HashSHA256"
 
+const RealIPHeader = "X-Real-IP"
+
 // CalcHash возвращает hex-строку SHA256 от данных с домешанным секретным ключом.
 func CalcHash(data []byte, key string) string {
 	h := sha256.New()

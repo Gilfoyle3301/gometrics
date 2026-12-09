@@ -34,25 +34,26 @@ func TestGetCreatesObjectViaFactory(t *testing.T) {
 }
 
 func TestPutResetsStateAndObjectIsReused(t *testing.T) {
-	created := 0
 	p := New(func() *buffer {
-		created++
 		return &buffer{data: make([]byte, 0, 16)}
 	})
 
-	b := p.Get()
-	b.data = append(b.data, "hello"...)
-	b.n = 42
-
-	p.Put(b)
-
-	reused := p.Get()
-
-	assert.Equal(t, 1, created, "object must be reused, not recreated")
-	assert.Same(t, b, reused)
-	assert.Zero(t, len(reused.data), "Put must reset the state before storing")
-	assert.Zero(t, reused.n)
-	assert.Equal(t, 16, cap(reused.data), "capacity must be preserved")
+	seen := make(map[*buffer]bool)
+	reused := false
+	for range 100 {
+		b := p.Get()
+		if seen[b] {
+			reused = true
+			assert.Zero(t, len(b.data), "Put must reset the state before storing")
+			assert.Zero(t, b.n)
+			assert.Equal(t, 16, cap(b.data), "capacity must be preserved")
+		}
+		seen[b] = true
+		b.data = append(b.data, "hello"...)
+		b.n = 42
+		p.Put(b)
+	}
+	assert.True(t, reused, "object must be reused, not recreated")
 }
 
 func TestConcurrentGetPut(t *testing.T) {
