@@ -217,10 +217,6 @@ func run() (retErr error) {
 	getParam := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.GetMetrics)), sg)
 	getJSON := middleware.LoggerMiddleware(middleware.Decompress(http.HandlerFunc(handle.GetMetric)), sg)
 
-	updateParam = middleware.TrustedSubnetMiddleware(updateParam, trustedNet)
-	updateJSON = middleware.TrustedSubnetMiddleware(updateJSON, trustedNet)
-	updateBatch = middleware.TrustedSubnetMiddleware(updateBatch, trustedNet)
-
 	r.Handle("/update/{type}/{name}/{value}", updateParam).Methods("POST")
 	r.Handle("/update", updateJSON).Methods("POST")
 	r.Handle("/update/", updateJSON).Methods("POST")
@@ -236,6 +232,7 @@ func run() (retErr error) {
 	root = middleware.DecryptMiddleware(root, privKey)
 	root = middleware.RequestHashMiddleware(root, key, requireSignature)
 	root = middleware.GunZipMiddleware(root)
+	root = middleware.TrustedSubnetMiddleware(root, trustedNet)
 	root = middleware.ResponseHashMiddleware(root, key)
 
 	grpcSrv := grpc.NewServer(grpc.UnaryInterceptor(grpcserver.TrustedSubnetUnaryInterceptor(trustedNet)))

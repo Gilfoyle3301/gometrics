@@ -74,3 +74,22 @@ func TestTrustedSubnetMiddlewareIPv6(t *testing.T) {
 	h.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusForbidden, w.Code)
 }
+
+func TestTrustedSubnetMiddlewareSkipsNonUpdatePaths(t *testing.T) {
+	_, subnet, err := net.ParseCIDR("192.168.1.0/24")
+	require.NoError(t, err)
+
+	h := TrustedSubnetMiddleware(echoHandler(), subnet)
+
+	for _, path := range []string{"/", "/value", "/value/gauge/Alloc", "/ping"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusOK, w.Code, path)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/updates/", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusForbidden, w.Code)
+}
