@@ -36,11 +36,15 @@ type Agent struct {
 }
 
 func NewAgent(serverURL, key string, rateLimit int) *Agent {
+	realIP := localIP(serverURL)
+	if realIP == "" {
+		slog.Warn("could not determine local IP, X-Real-IP header will not be sent", "server", serverURL)
+	}
 	return &Agent{
 		server:    serverURL,
 		key:       key,
 		rateLimit: rateLimit,
-		realIP:    localIP(serverURL),
+		realIP:    realIP,
 		storage:   models.NewMemStorage(),
 	}
 }
