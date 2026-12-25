@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -143,26 +144,28 @@ func TestSendMetricsSuccess(t *testing.T) {
 		defer mu.Unlock()
 
 		assert.Equal(t, http.MethodPost, r.Method)
-		assert.Contains(t, []string{"/update", "/update/"}, r.URL.Path)
+		assert.Equal(t, "/updates/", r.URL.Path)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 
-		var metric models.Metrics
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&metric))
+		var batch []models.Metrics
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&batch))
 
-		switch metric.MType {
-		case models.Gauge:
-			require.NotNil(t, metric.Value)
-			assert.Nil(t, metric.Delta)
-			gaugeCount++
-		case models.Counter:
-			require.NotNil(t, metric.Delta)
-			assert.Nil(t, metric.Value)
-			counterCount++
-		default:
-			t.Fatalf("unknown metric type %q", metric.MType)
+		for _, metric := range batch {
+			switch metric.MType {
+			case models.Gauge:
+				require.NotNil(t, metric.Value)
+				assert.Nil(t, metric.Delta)
+				gaugeCount++
+			case models.Counter:
+				require.NotNil(t, metric.Delta)
+				assert.Nil(t, metric.Value)
+				counterCount++
+			default:
+				t.Fatalf("unknown metric type %q", metric.MType)
+			}
 		}
 
-		received = append(received, metric)
+		received = append(received, batch...)
 		requestCount++
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -181,7 +184,7 @@ func TestSendMetricsSuccess(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, expectedCount, requestCount, "each metric must be sent by its own request")
+	assert.Equal(t, 1, requestCount, "all metrics must be sent in a single batch request")
 	assert.Greater(t, gaugeCount, 0)
 	assert.Greater(t, counterCount, 0)
 
@@ -266,17 +269,14 @@ func TestSendMetricsServerErrorKeepsCounters(t *testing.T) {
 	a := NewAgent(server.URL, "", 3)
 	a.collectRuntimeMetrics()
 
-	metrics, err := a.storage.GetAll(context.Background())
-	require.NoError(t, err)
-
 	client := &http.Client{Timeout: time.Second}
 
 	assert.NotPanics(t, func() {
 		a.reportMetrics(context.Background(), client)
 	})
 
-	assert.EqualValues(t, len(metrics), requestCount.Load(),
-		"each metric must be attempted once: a server error is not retried")
+	assert.EqualValues(t, 1, requestCount.Load(),
+		"the batch must be attempted once: a server error is not retried")
 
 	pollCount, err := a.storage.Get(context.Background(), "PollCount", models.Counter)
 	require.NoError(t, err)
@@ -334,48 +334,6 @@ func TestSendMetricsTransportErrorRetries(t *testing.T) {
 	a.reportMetrics(context.Background(), client)
 
 	assert.EqualValues(t, 4, accepts.Load(), "first attempt plus three retries on transport error")
-}
-
-func TestReportMetricsLimitsConcurrency(t *testing.T) {
-	const (
-		limit        = 3
-		metricsCount = 12
-	)
-
-	var (
-		inFlight atomic.Int32
-		maxSeen  atomic.Int32
-		total    atomic.Int32
-	)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cur := inFlight.Add(1)
-		for {
-			old := maxSeen.Load()
-			if cur <= old || maxSeen.CompareAndSwap(old, cur) {
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-		inFlight.Add(-1)
-		total.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	a := NewAgent(server.URL, "", limit)
-	for i := range metricsCount {
-		a.updateGauge(fmt.Sprintf("TestMetric%d", i), float64(i))
-	}
-
-	client := &http.Client{Timeout: time.Second}
-	a.reportMetrics(context.Background(), client)
-
-	assert.EqualValues(t, metricsCount, total.Load(), "all metrics must be delivered")
-	assert.LessOrEqual(t, maxSeen.Load(), int32(limit),
-		"concurrent requests must not exceed the rate limit")
-	assert.Greater(t, maxSeen.Load(), int32(1),
-		"requests must actually run in parallel")
 }
 
 func TestAgentConcurrentCollectAndSend(t *testing.T) {
@@ -464,13 +422,13 @@ func TestSendMetricsEncrypted(t *testing.T) {
 			return
 		}
 
-		var m models.Metrics
-		if jsonErr := json.Unmarshal(plain, &m); jsonErr != nil {
+		var batch []models.Metrics
+		if jsonErr := json.Unmarshal(plain, &batch); jsonErr != nil {
 			badCount++
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		received = append(received, m)
+		received = append(received, batch...)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
@@ -488,4 +446,64 @@ func TestSendMetricsEncrypted(t *testing.T) {
 	assert.Equal(t, "Alloc", received[0].ID)
 	require.NotNil(t, received[0].Value)
 	assert.Equal(t, 123.45, *received[0].Value)
+}
+
+func TestSendMetricsRealIPHeader(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		realIPs []string
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		realIPs = append(realIPs, r.Header.Get("X-Real-IP"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	a := NewAgent(server.URL, "", 1)
+	a.updateGauge("Alloc", 123.45)
+
+	client := &http.Client{Timeout: time.Second}
+	a.reportMetrics(context.Background(), client)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, realIPs, 1)
+	assert.NotEmpty(t, realIPs[0], "request must carry the X-Real-IP header")
+	assert.NotNil(t, net.ParseIP(realIPs[0]), "X-Real-IP must contain a valid IP address")
+}
+
+func TestDialAddr(t *testing.T) {
+	assert.Equal(t, "127.0.0.1:8080", dialAddr("http://127.0.0.1:8080"))
+	assert.Equal(t, "localhost:8080", dialAddr("http://localhost:8080"))
+	assert.Equal(t, "127.0.0.1:80", dialAddr("http://127.0.0.1"))
+	assert.Equal(t, "127.0.0.1:443", dialAddr("https://127.0.0.1"))
+	assert.Empty(t, dialAddr("://"))
+	assert.Empty(t, dialAddr(""))
+}
+
+func TestLocalIPForAddr(t *testing.T) {
+	orig := dialUDP
+	defer func() { dialUDP = orig }()
+
+	var dialed string
+	dialUDP = func(addr string) (net.Conn, error) {
+		dialed = addr
+		return stubUDPConn{local: &net.UDPAddr{IP: net.ParseIP("10.1.2.3"), Port: 5555}}, nil
+	}
+
+	assert.Equal(t, "10.1.2.3", localIPForAddr("192.0.2.1:8080"))
+	assert.Equal(t, "192.0.2.1:8080", dialed)
+
+	dialUDP = func(addr string) (net.Conn, error) {
+		return nil, errors.New("dial failed")
+	}
+	assert.Empty(t, localIPForAddr("192.0.2.1:8080"))
+	assert.Empty(t, localIPForAddr(""))
+}
+
+func TestLocalIPLoopback(t *testing.T) {
+	assert.Equal(t, "127.0.0.1", localIP("http://127.0.0.1:8080"))
 }

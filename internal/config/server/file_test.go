@@ -20,7 +20,11 @@ func TestLoadFileConfigAllFields(t *testing.T) {
 		"crypto_key": "/tmp/private.pem",
 		"signature_required": true,
 		"audit_file": "/tmp/audit.log",
-		"audit_url": "http://localhost:9999/audit"
+		"audit_url": "http://localhost:9999/audit",
+		"trusted_subnet": "192.168.1.0/24",
+		"grpc_address": "localhost:9090",
+		"grpc_tls_cert": "/tmp/cert.pem",
+		"grpc_tls_key": "/tmp/key.pem"
 	}`
 	path := filepath.Join(t.TempDir(), "config.json")
 	require.NoError(t, os.WriteFile(path, []byte(data), 0o644))
@@ -48,6 +52,14 @@ func TestLoadFileConfigAllFields(t *testing.T) {
 	assert.Equal(t, "/tmp/audit.log", *cfg.AuditFile)
 	require.NotNil(t, cfg.AuditURL)
 	assert.Equal(t, "http://localhost:9999/audit", *cfg.AuditURL)
+	require.NotNil(t, cfg.TrustedSubnet)
+	assert.Equal(t, "192.168.1.0/24", *cfg.TrustedSubnet)
+	require.NotNil(t, cfg.GRPCAddress)
+	assert.Equal(t, "localhost:9090", *cfg.GRPCAddress)
+	require.NotNil(t, cfg.GRPCTLSCert)
+	assert.Equal(t, "/tmp/cert.pem", *cfg.GRPCTLSCert)
+	require.NotNil(t, cfg.GRPCTLSKey)
+	assert.Equal(t, "/tmp/key.pem", *cfg.GRPCTLSKey)
 }
 
 func TestLoadFileConfigEmptyPath(t *testing.T) {

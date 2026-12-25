@@ -4,6 +4,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"html/template"
 	"log/slog"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 
 	models "github.com/Gilfoyle3301/gometrics/internal/model"
+	"github.com/Gilfoyle3301/gometrics/internal/service"
 	"github.com/Gilfoyle3301/gometrics/internal/templates"
 	"github.com/gorilla/mux"
 	"go.uber.org/zap"
@@ -41,6 +43,7 @@ type Handler struct {
 	storage models.Storage
 	logger  *zap.SugaredLogger
 	audit   AuditNotifier
+	batch   *service.Metrics
 }
 
 // Option настраивает Handler при создании.
@@ -65,6 +68,11 @@ func New(s models.Storage, logger *zap.SugaredLogger, opts ...Option) *Handler {
 	for _, opt := range opts {
 		opt(h)
 	}
+	var batchAudit service.AuditNotifier
+	if h.audit != nil {
+		batchAudit = h.audit
+	}
+	h.batch = service.NewMetrics(s, logger, batchAudit)
 	return h
 }
 
@@ -117,7 +125,10 @@ func (h *Handler) UpdateMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.storage.Update(r.Context(), metric); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		if h.logger != nil {
+			h.logger.Errorw("failed to update metric", "error", err)
+		}
+		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
@@ -150,7 +161,10 @@ func (h *Handler) UpdateMetric(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.storage.Update(r.Context(), &metric); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		if h.logger != nil {
+			h.logger.Errorw("failed to update metric", "error", err)
+		}
+		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
@@ -177,29 +191,13 @@ func (h *Handler) UpdateMetricsBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(batch) == 0 {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	for i := range batch {
-		if err := models.ValidateMetric(&batch[i]); err != nil {
+	if err := h.batch.UpdateBatch(r.Context(), batch, clientIP(r)); err != nil {
+		if errors.Is(err, service.ErrInvalidMetric) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-	}
-
-	if err := h.storage.UpdateBatch(r.Context(), batch); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
-	}
-
-	names := make([]string, 0, len(batch))
-	for i := range batch {
-		names = append(names, batch[i].ID)
-	}
-	if h.audit != nil {
-		h.audit.Notify(names, clientIP(r))
 	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

@@ -17,6 +17,8 @@ type FileConfig struct {
 	Key            *string `json:"key"`
 	CryptoKey      *string `json:"crypto_key"`
 	RateLimit      *int    `json:"rate_limit"`
+	GRPCAddress    *string `json:"grpc_address"`
+	GRPCTLSCA      *string `json:"grpc_tls_ca"`
 }
 
 // LoadFileConfig читает JSON-конфигурацию агента из файла path.

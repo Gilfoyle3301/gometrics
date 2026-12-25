@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,9 +17,11 @@ import (
 
 	"github.com/Gilfoyle3301/gometrics/internal/audit"
 	"github.com/Gilfoyle3301/gometrics/internal/config/server"
+	"github.com/Gilfoyle3301/gometrics/internal/grpcserver"
 	"github.com/Gilfoyle3301/gometrics/internal/handler"
 	"github.com/Gilfoyle3301/gometrics/internal/middleware"
 	models "github.com/Gilfoyle3301/gometrics/internal/model"
+	pb "github.com/Gilfoyle3301/gometrics/internal/proto"
 	"github.com/Gilfoyle3301/gometrics/internal/shared"
 	"github.com/Gilfoyle3301/gometrics/migrations"
 	"github.com/caarlos0/env/v11"
@@ -26,7 +29,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/soheilhy/cmux"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 )
 
 var (
@@ -40,6 +46,10 @@ var (
 	auditFile       = flag.String("audit-file", "", "path to audit log file")
 	auditURL        = flag.String("audit-url", "", "URL to send audit events")
 	cryptoKey       = flag.String("crypto-key", "", "path to RSA private key PEM for decrypting request bodies")
+	trustedSubnet   = flag.String("t", "", "trusted subnet CIDR for incoming metrics")
+	grpcAddress     = flag.String("grpc-a", "", "gRPC server address (default: multiplexed with HTTP on -a)")
+	grpcTLSCert     = flag.String("grpc-tls-cert", "", "path to TLS certificate PEM for the gRPC server")
+	grpcTLSKey      = flag.String("grpc-tls-key", "", "path to TLS private key PEM for the gRPC server")
 	configFile      = flag.String("c", "", "path to JSON configuration file")
 )
 
@@ -62,6 +72,7 @@ func run() (retErr error) {
 	fmt.Print(shared.FormatBuildInfo(buildVersion, buildDate, buildCommit))
 
 	flag.StringVar(configFile, "config", "", "path to JSON configuration file (alias of -c)")
+	flag.StringVar(grpcAddress, "grpc-address", "", "gRPC server address (alias of -grpc-a)")
 	flag.Parse()
 
 	cfg := server.NewConfig()
@@ -96,6 +107,10 @@ func run() (retErr error) {
 	auditFilePath := shared.Resolve(explicit["audit-file"], *auditFile, cfg.AuditFile, fileCfg.AuditFile)
 	auditURLValue := shared.Resolve(explicit["audit-url"], *auditURL, cfg.AuditURL, fileCfg.AuditURL)
 	cryptoKeyPath := shared.Resolve(explicit["crypto-key"], *cryptoKey, cfg.CryptoKey, fileCfg.CryptoKey)
+	trustedSubnetCIDR := shared.Resolve(explicit["t"], *trustedSubnet, cfg.TrustedSubnet, fileCfg.TrustedSubnet)
+	grpcAddr := shared.Resolve(explicit["grpc-a"] || explicit["grpc-address"], *grpcAddress, cfg.GRPCAddress, fileCfg.GRPCAddress)
+	grpcTLSCertPath := shared.Resolve(explicit["grpc-tls-cert"], *grpcTLSCert, cfg.GRPCTLSCert, fileCfg.GRPCTLSCert)
+	grpcTLSKeyPath := shared.Resolve(explicit["grpc-tls-key"], *grpcTLSKey, cfg.GRPCTLSKey, fileCfg.GRPCTLSKey)
 
 	ctx := context.Background()
 
@@ -111,6 +126,14 @@ func run() (retErr error) {
 		privKey, err = shared.LoadPrivateKey(cryptoKeyPath)
 		if err != nil {
 			return fmt.Errorf("load crypto key: %w", err)
+		}
+	}
+
+	var trustedNet *net.IPNet
+	if trustedSubnetCIDR != "" {
+		_, trustedNet, err = net.ParseCIDR(trustedSubnetCIDR)
+		if err != nil {
+			return fmt.Errorf("invalid trusted subnet: %w", err)
 		}
 	}
 
@@ -214,19 +237,71 @@ func run() (retErr error) {
 	root = middleware.DecryptMiddleware(root, privKey)
 	root = middleware.RequestHashMiddleware(root, key, requireSignature)
 	root = middleware.GunZipMiddleware(root)
+	root = middleware.TrustedSubnetMiddleware(root, trustedNet)
 	root = middleware.ResponseHashMiddleware(root, key)
 
-	srv := &http.Server{Addr: addr, Handler: root}
+	if (grpcTLSCertPath == "") != (grpcTLSKeyPath == "") {
+		return errors.New("grpc-tls-cert and grpc-tls-key must be set together")
+	}
+	var grpcOpts []grpc.ServerOption
+	if grpcTLSCertPath != "" {
+		tlsCreds, err := credentials.NewServerTLSFromFile(grpcTLSCertPath, grpcTLSKeyPath)
+		if err != nil {
+			return fmt.Errorf("load grpc tls credentials: %w", err)
+		}
+		grpcOpts = append(grpcOpts, grpc.Creds(tlsCreds))
+	}
+	grpcOpts = append(grpcOpts, grpc.UnaryInterceptor(grpcserver.TrustedSubnetUnaryInterceptor(trustedNet)))
+	grpcSrv := grpc.NewServer(grpcOpts...)
+	var grpcNotifier grpcserver.AuditNotifier
+	if notifier != nil {
+		grpcNotifier = notifier
+	}
+	pb.RegisterMetricsServer(grpcSrv, grpcserver.New(storage, sg, grpcNotifier))
+
+	httpLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+
+	var rootLn net.Listener
+	var grpcLn net.Listener
+	var muxer cmux.CMux
+	if grpcAddr != "" {
+		grpcLn, err = net.Listen("tcp", grpcAddr)
+		if err != nil {
+			return fmt.Errorf("listen grpc %s: %w", grpcAddr, err)
+		}
+	} else {
+		rootLn = httpLn
+		muxer = cmux.New(rootLn)
+		grpcLn = muxer.Match(cmux.HTTP2())
+		httpLn = muxer.Match(cmux.Any())
+	}
+
+	srv := &http.Server{Handler: root}
 
 	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	serveErr := make(chan error, 1)
+	serveErr := make(chan error, 3)
 	go func() {
-		serveErr <- srv.ListenAndServe()
+		serveErr <- grpcSrv.Serve(grpcLn)
 	}()
+	go func() {
+		serveErr <- srv.Serve(httpLn)
+	}()
+	if muxer != nil {
+		go func() {
+			serveErr <- muxer.Serve()
+		}()
+	}
 
-	sg.Infow("server started", "address", addr)
+	grpcLogAddr := grpcAddr
+	if grpcLogAddr == "" {
+		grpcLogAddr = addr
+	}
+	sg.Infow("server started", "address", addr, "grpc_address", grpcLogAddr)
 
 	select {
 	case err := <-serveErr:
@@ -246,6 +321,22 @@ func run() (retErr error) {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		sg.Errorw("graceful shutdown failed", "error", err)
 	}
+
+	stopped := make(chan struct{})
+	go func() {
+		grpcSrv.GracefulStop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-shutdownCtx.Done():
+		grpcSrv.Stop()
+	}
+
+	if rootLn != nil {
+		_ = rootLn.Close()
+	}
+	_ = grpcLn.Close()
 
 	return nil
 }

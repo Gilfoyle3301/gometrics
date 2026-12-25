@@ -18,7 +18,7 @@ jobs:
 
   metricstest:
     runs-on: ubuntu-latest
-    container: golang:1.26
+    container: golang:1.27
     needs: branchtest
 
     services:
@@ -38,13 +38,22 @@ jobs:
         uses: actions/checkout@v2
 
       - name: Download autotests binaries
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: Yandex-Practicum/go-autotests
-          latest: true
-          fileName: "*"
-          out-file-path: .tools
-          token: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        env:
+          SOURCECRAFT_RELEASE_REPOSITORY: practicum/go-autotests
+          SOURCECRAFT_RELEASE_SELECTOR: "latest"
+          SOURCECRAFT_RELEASE_PATTERN: "*"
+          SOURCECRAFT_RELEASE_OUTPUT: ".tools"
+        run: |
+          set -euo pipefail
+          release_ref=$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote --exit-code "https://git.sourcecraft.dev/${SOURCECRAFT_RELEASE_REPOSITORY}.git" refs/heads/main | awk 'NR == 1 {print $1}')
+          [[ "$release_ref" =~ ^[0-9a-f]{40}$ ]]
+          release_base="https://raw.sourcecraft.tech/raw/${SOURCECRAFT_RELEASE_REPOSITORY}/${release_ref}/.sourcecraft"
+          release_stage=$(mktemp -d)
+          trap 'rm -rf "$release_stage"' EXIT
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' "$release_base/download-release.sh" -o "$release_stage/download-release.sh"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' "$release_base/releases.tsv" -o "$release_stage/releases.tsv"
+          bash "$release_stage/download-release.sh" "$release_stage/releases.tsv" "$SOURCECRAFT_RELEASE_SELECTOR" "$SOURCECRAFT_RELEASE_PATTERN" "$SOURCECRAFT_RELEASE_OUTPUT"
 
       - name: Setup autotest binary
         run: |
@@ -78,8 +87,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           metricstest -test.v -test.run=^TestIteration1$ \
             -binary-path=cmd/server/server
@@ -104,8 +112,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           metricstest -test.v -test.run=^TestIteration2[AB]*$ \
             -source-path=. \
@@ -125,8 +132,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           metricstest -test.v -test.run=^TestIteration3[AB]*$ \
             -source-path=. \
@@ -146,8 +152,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -170,8 +175,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -193,8 +197,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -215,8 +218,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -236,8 +238,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -256,8 +257,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -276,8 +276,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -295,8 +294,7 @@ jobs:
           github.head_ref == 'iter11' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -313,8 +311,7 @@ jobs:
           github.ref == 'refs/heads/main' ||
           github.head_ref == 'iter12' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -330,8 +327,7 @@ jobs:
         if: |
           github.ref == 'refs/heads/main' ||
           github.head_ref == 'iter13' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -346,8 +342,7 @@ jobs:
       - name: "Code increment #14"
         if: |
           github.ref == 'refs/heads/main' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           SERVER_PORT=$(random unused-port)
           ADDRESS="localhost:${SERVER_PORT}"
@@ -363,7 +358,6 @@ jobs:
       - name: "Code increment #14 (race detection)"
         if: |
           github.ref == 'refs/heads/main' ||
-          github.head_ref == 'iter14' ||
-          github.head_ref == 'iter15'
+          github.head_ref == 'iter14'
         run: |
           go test -v -race ./...

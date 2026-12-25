@@ -10,11 +10,11 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/Gilfoyle3301/gometrics/internal/agent"
@@ -23,29 +23,94 @@ import (
 	"github.com/caarlos0/env/v11"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/mem"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 type Agent struct {
-	storage   models.Storage
-	server    string
-	key       string
-	rateLimit int
-	publicKey *rsa.PublicKey
+	storage    models.Storage
+	server     string
+	key        string
+	rateLimit  int
+	realIP     string
+	grpcRealIP string
+	publicKey  *rsa.PublicKey
+	grpcConn   *grpc.ClientConn
 }
 
 func NewAgent(serverURL, key string, rateLimit int) *Agent {
+	realIP := localIP(serverURL)
+	if realIP == "" {
+		slog.Warn("could not determine local IP, X-Real-IP header will not be sent", "server", serverURL)
+	}
 	return &Agent{
 		server:    serverURL,
 		key:       key,
 		rateLimit: rateLimit,
+		realIP:    realIP,
 		storage:   models.NewMemStorage(),
 	}
+}
+
+var dialUDP = func(addr string) (net.Conn, error) {
+	conn, err := net.Dial("udp4", addr)
+	if err != nil {
+		return net.Dial("udp", addr)
+	}
+	return conn, nil
+}
+
+func localIP(serverURL string) string {
+	return localIPForAddr(dialAddr(serverURL))
+}
+
+func dialAddr(serverURL string) string {
+	u, err := url.Parse(serverURL)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
+func localIPForAddr(addr string) string {
+	if addr == "" {
+		return ""
+	}
+
+	conn, err := dialUDP(addr)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+
+	return conn.LocalAddr().(*net.UDPAddr).IP.String()
 }
 
 // WithPublicKey подключает публичный RSA-ключ: тела запросов к серверу
 // шифруются, а подпись HashSHA256 считается от шифртекста.
 func (a *Agent) WithPublicKey(pub *rsa.PublicKey) *Agent {
 	a.publicKey = pub
+	return a
+}
+
+func (a *Agent) WithGRPCConn(conn *grpc.ClientConn) *Agent {
+	a.grpcConn = conn
+	a.grpcRealIP = localIPForAddr(grpcTarget(conn.Target()))
+	if a.grpcRealIP == "" {
+		slog.Warn("could not determine local IP for grpc, x-real-ip metadata will not be sent", "target", conn.Target())
+	}
 	return a
 }
 
@@ -129,10 +194,10 @@ func (a *Agent) collectSystemMetrics() {
 	}
 }
 
-func (a *Agent) sendMetric(ctx context.Context, client *http.Client, m models.Metrics) {
-	body, err := json.Marshal(m)
+func (a *Agent) sendBatchHTTP(ctx context.Context, client *http.Client, metrics []models.Metrics) {
+	body, err := json.Marshal(metrics)
 	if err != nil {
-		slog.Error("failed to marshal metric", "metric", m.ID, "error", err)
+		slog.Error("failed to marshal metrics", "error", err)
 		return
 	}
 
@@ -140,12 +205,12 @@ func (a *Agent) sendMetric(ctx context.Context, client *http.Client, m models.Me
 	if a.publicKey != nil {
 		payload, err = shared.EncryptRSA(a.publicKey, body)
 		if err != nil {
-			slog.Error("failed to encrypt metric", "metric", m.ID, "error", err)
+			slog.Error("failed to encrypt metrics", "error", err)
 			return
 		}
 	}
 
-	updateURL, err := url.JoinPath(a.server, "update/")
+	updateURL, err := url.JoinPath(a.server, "updates/")
 	if err != nil {
 		slog.Error("failed to build url", "error", err)
 		return
@@ -160,6 +225,9 @@ func (a *Agent) sendMetric(ctx context.Context, client *http.Client, m models.Me
 				return err
 			}
 			req.Header.Set("Content-Type", "application/json")
+			if a.realIP != "" {
+				req.Header.Set(shared.RealIPHeader, a.realIP)
+			}
 			if a.key != "" {
 				req.Header.Set(shared.HashHeader, shared.CalcHash(payload, a.key))
 			}
@@ -176,17 +244,23 @@ func (a *Agent) sendMetric(ctx context.Context, client *http.Client, m models.Me
 			return nil
 		})
 	if err != nil {
-		slog.Error("failed to send metric after retries", "metric", m.ID, "error", err)
+		slog.Error("failed to send metrics after retries", "error", err)
 		return
 	}
 
 	if resp.StatusCode >= http.StatusBadRequest {
-		slog.Error("server returned bad status", "metric", m.ID, "status", resp.Status)
+		slog.Error("server returned bad status", "status", resp.Status)
 		return
 	}
 
-	if m.MType == models.Counter && m.Delta != nil {
-		a.updateCounter(m.ID, -*m.Delta)
+	a.resetCounters(metrics)
+}
+
+func (a *Agent) resetCounters(metrics []models.Metrics) {
+	for _, m := range metrics {
+		if m.MType == models.Counter && m.Delta != nil {
+			a.updateCounter(m.ID, -*m.Delta)
+		}
 	}
 }
 
@@ -201,25 +275,19 @@ func (a *Agent) reportMetrics(ctx context.Context, client *http.Client) {
 		return
 	}
 
-	jobs := make(chan models.Metrics, len(metrics))
-
-	var wg sync.WaitGroup
-	wg.Add(a.rateLimit)
-	for range a.rateLimit {
-		go func() {
-			defer wg.Done()
-			for m := range jobs {
-				a.sendMetric(ctx, client, m)
-			}
-		}()
+	if a.grpcConn != nil {
+		err := a.sendBatchGRPC(ctx, metrics)
+		if err == nil {
+			return
+		}
+		if status.Code(err) != codes.Unavailable {
+			slog.Error("grpc update failed", "error", err)
+			return
+		}
+		slog.Warn("grpc server unavailable, falling back to http", "error", err)
 	}
 
-	for _, m := range metrics {
-		jobs <- m
-	}
-	close(jobs)
-
-	wg.Wait()
+	a.sendBatchHTTP(ctx, client, metrics)
 }
 
 var (
@@ -229,6 +297,8 @@ var (
 	keyFlag        *string
 	rateLimit      *int
 	cryptoKey      *string
+	grpcAddress    *string
+	grpcTLSCA      *string
 	configFile     *string
 )
 
@@ -245,8 +315,11 @@ func init() {
 	keyFlag = flag.String("k", "", "secret key for data signing")
 	rateLimit = flag.Int("l", 1, "max number of concurrent requests to the server")
 	cryptoKey = flag.String("crypto-key", "", "path to RSA public key PEM for encrypting requests")
+	grpcAddress = flag.String("grpc-a", "", "gRPC server address (default: host and port of -a)")
+	grpcTLSCA = flag.String("grpc-tls-ca", "", "path to CA certificate PEM for verifying the gRPC server")
 	configFile = flag.String("c", "", "path to JSON configuration file")
 	flag.StringVar(configFile, "config", "", "path to JSON configuration file (alias of -c)")
+	flag.StringVar(grpcAddress, "grpc-address", "", "gRPC server address (alias of -grpc-a)")
 }
 
 func main() {
@@ -294,6 +367,8 @@ func run() {
 	rIntervalSec := shared.Resolve(explicit["r"], *reportInterval, cfg.ReportInterval, fileReportInterval)
 	limit := shared.Resolve(explicit["l"], *rateLimit, cfg.RateLimit, fileCfg.RateLimit)
 	cryptoKeyPath := shared.Resolve(explicit["crypto-key"], *cryptoKey, cfg.CryptoKey, fileCfg.CryptoKey)
+	grpcAddr := shared.Resolve(explicit["grpc-a"] || explicit["grpc-address"], *grpcAddress, cfg.GRPCAddress, fileCfg.GRPCAddress)
+	grpcTLSCAPath := shared.Resolve(explicit["grpc-tls-ca"], *grpcTLSCA, cfg.GRPCTLSCA, fileCfg.GRPCTLSCA)
 
 	if pIntervalSec <= 0 || rIntervalSec <= 0 {
 		slog.Error("intervals must be positive")
@@ -317,7 +392,26 @@ func run() {
 		}
 	}
 
-	a := NewAgent(addr, key, limit).WithPublicKey(pubKey)
+	grpcTargetAddr := grpcAddr
+	if grpcTargetAddr == "" {
+		grpcTargetAddr = addr
+	}
+	transportCreds := insecure.NewCredentials()
+	if grpcTLSCAPath != "" {
+		transportCreds, err = credentials.NewClientTLSFromFile(grpcTLSCAPath, "")
+		if err != nil {
+			slog.Error("failed to load grpc tls ca", "error", err)
+			os.Exit(1)
+		}
+	}
+	grpcConn, err := grpc.NewClient(grpcTarget(grpcTargetAddr), grpc.WithTransportCredentials(transportCreds))
+	if err != nil {
+		slog.Error("failed to create grpc client", "error", err)
+		os.Exit(1)
+	}
+	defer grpcConn.Close()
+
+	a := NewAgent(addr, key, limit).WithPublicKey(pubKey).WithGRPCConn(grpcConn)
 
 	client := &http.Client{
 		Timeout: 10 * time.Second,
