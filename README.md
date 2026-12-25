@@ -31,6 +31,106 @@ git fetch template && git checkout template/v2 .github
 
 Подробнее про локальный и автоматический запуск читайте в [README автотестов](https://github.com/Yandex-Practicum/go-autotests).
 
+## Запуск сервера и агента
+
+Сборка:
+
+```
+go build -o server ./cmd/server
+go build -o agent ./cmd/agent
+```
+
+Приоритет параметров: явно заданный флаг командной строки → переменная окружения → JSON-файл конфигурации (`-c`/`-config`, `CONFIG`) → значение по умолчанию. Интервалы в JSON-файле задаются строкой-длительностью (`"1s"`, `"2m"`) или целым числом секунд.
+
+### Параметры сервера
+
+| Флаг | Переменная окружения | Поле JSON-файла | По умолчанию | Назначение |
+|---|---|---|---|---|
+| `-a` | `ADDRESS` | `address` | `localhost:8080` | адрес HTTP-сервера |
+| `-grpc-a` (алиас `-grpc-address`) | `GRPC_ADDRESS` | `grpc_address` | пусто | отдельный адрес gRPC-сервера; если не задан, gRPC мультиплексируется с HTTP на адресе `-a` |
+| `-grpc-tls-cert` | `GRPC_TLS_CERT` | `grpc_tls_cert` | пусто | путь к TLS-сертификату PEM для gRPC-сервера; задаётся вместе с `-grpc-tls-key` |
+| `-grpc-tls-key` | `GRPC_TLS_KEY` | `grpc_tls_key` | пусто | путь к приватному TLS-ключу PEM для gRPC-сервера; задаётся вместе с `-grpc-tls-cert` |
+| `-t` | `TRUSTED_SUBNET` | `trusted_subnet` | пусто | CIDR доверенной подсети (например, `192.168.1.0/24`); если не задан, проверка не выполняется |
+| `-i` | `STORE_INTERVAL` | `store_interval` | `300` | интервал сброса метрик в файл, секунды |
+| `-s` | `FILE_STORAGE_PATH` | `store_file` | пусто | путь файла хранилища |
+| `-r` | `RESTORE` | `restore` | `false` | загружать метрики из файла при старте |
+| `-d` | `DATABASE_DSN` | `database_dsn` | пусто | DSN PostgreSQL; при заданном значении метрики хранятся в БД |
+| `-k` | `KEY` | `key` | пусто | секретный ключ подписи `HashSHA256` |
+| `-strict-signature` | `SIGNATURE_REQUIRED` | `signature_required` | `false` | отклонять запросы без валидной подписи |
+| `-audit-file` | `AUDIT_FILE` | `audit_file` | пусто | путь файла аудита |
+| `-audit-url` | `AUDIT_URL` | `audit_url` | пусто | URL приёмника аудита |
+| `-crypto-key` | `CRYPTO_KEY` | `crypto_key` | пусто | путь к приватному RSA-ключу PEM для расшифровки тел запросов |
+| `-c`, `-config` | `CONFIG` | — | пусто | путь к JSON-файлу конфигурации |
+
+### Параметры агента
+
+| Флаг | Переменная окружения | Поле JSON-файла | По умолчанию | Назначение |
+|---|---|---|---|---|
+| `-a` | `ADDRESS` | `address` | `http://localhost:8080` | адрес сервера |
+| `-grpc-a` (алиас `-grpc-address`) | `GRPC_ADDRESS` | `grpc_address` | пусто | адрес gRPC-сервера; если не задан, используются хост и порт из `-a` |
+| `-grpc-tls-ca` | `GRPC_TLS_CA` | `grpc_tls_ca` | пусто | путь к сертификату CA PEM для проверки gRPC-сервера (для самоподписанного сертификата — сам сертификат); если не задан, gRPC работает без TLS |
+| `-r` | `REPORT_INTERVAL` | `report_interval` | `10` | интервал отправки метрик, секунды |
+| `-p` | `POLL_INTERVAL` | `poll_interval` | `2` | интервал сбора метрик, секунды |
+| `-k` | `KEY` | `key` | пусто | секретный ключ подписи `HashSHA256` |
+| `-l` | `RATE_LIMIT` | `rate_limit` | `1` | максимум одновременных запросов к серверу |
+| `-crypto-key` | `CRYPTO_KEY` | `crypto_key` | пусто | путь к публичному RSA-ключу PEM для шифрования запросов |
+| `-c`, `-config` | `CONFIG` | — | пусто | путь к JSON-файлу конфигурации |
+
+### gRPC на порту сервера
+
+По умолчанию сервер обслуживает HTTP и gRPC на одном порту `-a`: HTTP/1.1-запросы обрабатывает HTTP-роутер, HTTP/2-соединения отдаются gRPC-серверу. Если задан `-grpc-a`/`GRPC_ADDRESS`/`grpc_address`, gRPC слушает отдельный адрес.
+
+### Выбор транспорта агентом
+
+Агент отправляет накопленные метрики одним батчем через gRPC-метод `Metrics/UpdateMetrics`. Если gRPC-сервер недоступен (код `Unavailable`), агент переключается на HTTP и отправляет те же метрики одним батчем на эндпоинт `/updates/`. Прочие gRPC-ошибки (например, `PermissionDenied`) не приводят к переключению на HTTP: метрики остаются в хранилище до следующего цикла отправки.
+
+Отправка в обоих транспортах выполняется одним запросом, поэтому `-l`/`RATE_LIMIT` сохранён для совместимости, но не влияет на число одновременных запросов. Подпись (`-k`) и RSA-шифрование (`-crypto-key`) применяются к HTTP-запросам; для защиты gRPC-транспорта используется TLS.
+
+### TLS для gRPC
+
+По умолчанию gRPC работает без TLS. Чтобы включить TLS, задайте серверу пару `-grpc-tls-cert`/`-grpc-tls-key` (или `GRPC_TLS_CERT`/`GRPC_TLS_KEY`, `grpc_tls_cert`/`grpc_tls_key`), а агенту — `-grpc-tls-ca` с сертификатом CA, которым подписан сертификат сервера. Для самоподписанного сертификата агенту передаётся сам сертификат сервера.
+
+Пример с самоподписанным сертификатом:
+
+```
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout grpc-key.pem -out grpc-cert.pem -days 365 -subj "/CN=localhost" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+
+./server -a localhost:8080 -grpc-tls-cert grpc-cert.pem -grpc-tls-key grpc-key.pem
+./agent -a http://localhost:8080 -grpc-tls-ca grpc-cert.pem
+```
+
+### Доверенная подсеть
+
+Параметр `-t`/`TRUSTED_SUBNET`/`trusted_subnet` задаёт CIDR доверенной подсети. Агент определяет свой локальный IP и передаёт его в заголовке `X-Real-IP` (HTTP) или в метаданных `x-real-ip` (gRPC). Если параметр задан, сервер отклоняет запросы с отсутствующим IP или IP вне подсети: HTTP — `403 Forbidden` (для эндпоинтов записи `/update…` и `/updates…`, до расшифровки тела и проверки подписи), gRPC — `PermissionDenied`. Если параметр пуст, проверка не выполняется.
+
+### Примеры
+
+HTTP и gRPC на одном порту, с доверенной подсетью:
+
+```
+./server -a localhost:8080 -t 192.168.1.0/24
+./agent -a http://localhost:8080
+```
+
+gRPC на отдельном порту:
+
+```
+./server -a localhost:8080 -grpc-a localhost:8081 -t 192.168.1.0/24
+./agent -a http://localhost:8080 -grpc-a localhost:8081
+```
+
+Те же параметры через JSON-файл конфигурации сервера (`./server -c server.json`):
+
+```json
+{
+  "address": "localhost:8080",
+  "grpc_address": "localhost:8081",
+  "trusted_subnet": "192.168.1.0/24"
+}
+```
+
 ## Структура проекта
 
 Приведённая в этом репозитории структура проекта является рекомендуемой, но не обязательной.

@@ -18,6 +18,8 @@ type Config struct {
 	CryptoKey         *string `env:"CRYPTO_KEY"`
 	TrustedSubnet     *string `env:"TRUSTED_SUBNET"`
 	GRPCAddress       *string `env:"GRPC_ADDRESS"`
+	GRPCTLSCert       *string `env:"GRPC_TLS_CERT"`
+	GRPCTLSKey        *string `env:"GRPC_TLS_KEY"`
 	Config            *string `env:"CONFIG"`
 }
 

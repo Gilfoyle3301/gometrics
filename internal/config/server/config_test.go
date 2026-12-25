@@ -45,3 +45,22 @@ func TestConfigGRPCAddressEnv(t *testing.T) {
 	require.NotNil(t, cfg.GRPCAddress)
 	assert.Equal(t, "localhost:9090", *cfg.GRPCAddress)
 }
+
+func TestConfigGRPCTLSEnv(t *testing.T) {
+	t.Setenv("GRPC_TLS_CERT", "/tmp/cert.pem")
+	t.Setenv("GRPC_TLS_KEY", "/tmp/key.pem")
+
+	cfg := NewConfig()
+	require.NoError(t, env.Parse(cfg))
+	require.NotNil(t, cfg.GRPCTLSCert)
+	assert.Equal(t, "/tmp/cert.pem", *cfg.GRPCTLSCert)
+	require.NotNil(t, cfg.GRPCTLSKey)
+	assert.Equal(t, "/tmp/key.pem", *cfg.GRPCTLSKey)
+}
+
+func TestConfigGRPCTLSEnvUnset(t *testing.T) {
+	cfg := NewConfig()
+	require.NoError(t, env.Parse(cfg))
+	assert.Nil(t, cfg.GRPCTLSCert)
+	assert.Nil(t, cfg.GRPCTLSKey)
+}

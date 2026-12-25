@@ -44,12 +44,12 @@ func TestUpdateMetricsStoresBatch(t *testing.T) {
 	s := New(storage, nil, notifier)
 
 	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("x-real-ip", "192.168.1.42"))
-	_, err := s.UpdateMetrics(ctx, &pb.UpdateMetricsRequest{
+	_, err := s.UpdateMetrics(ctx, pb.UpdateMetricsRequest_builder{
 		Metrics: []*pb.Metric{
-			{Id: "Alloc", Type: pb.Metric_GAUGE, Value: 123.45},
-			{Id: "PollCount", Type: pb.Metric_COUNTER, Delta: 5},
+			pb.Metric_builder{Id: "Alloc", Type: pb.Metric_GAUGE, Value: 123.45}.Build(),
+			pb.Metric_builder{Id: "PollCount", Type: pb.Metric_COUNTER, Delta: 5}.Build(),
 		},
-	})
+	}.Build())
 	require.NoError(t, err)
 
 	gauge, err := storage.Get(context.Background(), "Alloc", models.Gauge)
@@ -62,11 +62,11 @@ func TestUpdateMetricsStoresBatch(t *testing.T) {
 	require.NotNil(t, counter.Delta)
 	assert.EqualValues(t, 5, *counter.Delta)
 
-	_, err = s.UpdateMetrics(ctx, &pb.UpdateMetricsRequest{
+	_, err = s.UpdateMetrics(ctx, pb.UpdateMetricsRequest_builder{
 		Metrics: []*pb.Metric{
-			{Id: "PollCount", Type: pb.Metric_COUNTER, Delta: 3},
+			pb.Metric_builder{Id: "PollCount", Type: pb.Metric_COUNTER, Delta: 3}.Build(),
 		},
-	})
+	}.Build())
 	require.NoError(t, err)
 
 	counter, err = storage.Get(context.Background(), "PollCount", models.Counter)
@@ -87,7 +87,7 @@ func TestUpdateMetricsEmptyBatch(t *testing.T) {
 	storage := models.NewMemStorage()
 	s := New(storage, nil, nil)
 
-	_, err := s.UpdateMetrics(context.Background(), &pb.UpdateMetricsRequest{})
+	_, err := s.UpdateMetrics(context.Background(), pb.UpdateMetricsRequest_builder{}.Build())
 	require.NoError(t, err)
 
 	all, err := storage.GetAll(context.Background())
@@ -98,26 +98,28 @@ func TestUpdateMetricsEmptyBatch(t *testing.T) {
 func TestUpdateMetricsInvalidArgument(t *testing.T) {
 	s := New(models.NewMemStorage(), nil, nil)
 
-	_, err := s.UpdateMetrics(context.Background(), &pb.UpdateMetricsRequest{
+	_, err := s.UpdateMetrics(context.Background(), pb.UpdateMetricsRequest_builder{
 		Metrics: []*pb.Metric{nil},
-	})
+	}.Build())
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 
-	_, err = s.UpdateMetrics(context.Background(), &pb.UpdateMetricsRequest{
+	_, err = s.UpdateMetrics(context.Background(), pb.UpdateMetricsRequest_builder{
 		Metrics: []*pb.Metric{
-			{Id: "Bad", Type: pb.Metric_MType(42)},
+			pb.Metric_builder{Id: "Bad", Type: pb.Metric_MType(42)}.Build(),
 		},
-	})
+	}.Build())
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestUpdateMetricsStorageError(t *testing.T) {
 	s := New(failingStorage{}, nil, nil)
 
-	_, err := s.UpdateMetrics(context.Background(), &pb.UpdateMetricsRequest{
+	_, err := s.UpdateMetrics(context.Background(), pb.UpdateMetricsRequest_builder{
 		Metrics: []*pb.Metric{
-			{Id: "Alloc", Type: pb.Metric_GAUGE, Value: 1},
+			pb.Metric_builder{Id: "Alloc", Type: pb.Metric_GAUGE, Value: 1}.Build(),
 		},
-	})
+	}.Build())
 	assert.Equal(t, codes.Internal, status.Code(err))
+	assert.Equal(t, "internal error", status.Convert(err).Message(),
+		"storage error details must not leak to the client")
 }

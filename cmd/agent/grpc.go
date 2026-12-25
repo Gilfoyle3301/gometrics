@@ -2,68 +2,53 @@ package main
 
 import (
 	"context"
-	"log/slog"
 	"net/url"
 	"strings"
 	"time"
 
 	models "github.com/Gilfoyle3301/gometrics/internal/model"
 	pb "github.com/Gilfoyle3301/gometrics/internal/proto"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 )
 
 const grpcReportTimeout = 5 * time.Second
 
-func (a *Agent) sendBatchGRPC(ctx context.Context, metrics []models.Metrics) bool {
-	if a.grpcConn == nil {
-		return false
-	}
-
-	req := &pb.UpdateMetricsRequest{Metrics: make([]*pb.Metric, 0, len(metrics))}
+func (a *Agent) sendBatchGRPC(ctx context.Context, metrics []models.Metrics) error {
+	pms := make([]*pb.Metric, 0, len(metrics))
 	for _, m := range metrics {
-		pm := &pb.Metric{Id: m.ID}
+		var pm *pb.Metric
 		switch m.MType {
 		case models.Gauge:
-			pm.Type = pb.Metric_GAUGE
+			b := pb.Metric_builder{Id: m.ID, Type: pb.Metric_GAUGE}
 			if m.Value != nil {
-				pm.Value = *m.Value
+				b.Value = *m.Value
 			}
+			pm = b.Build()
 		case models.Counter:
-			pm.Type = pb.Metric_COUNTER
+			b := pb.Metric_builder{Id: m.ID, Type: pb.Metric_COUNTER}
 			if m.Delta != nil {
-				pm.Delta = *m.Delta
+				b.Delta = *m.Delta
 			}
+			pm = b.Build()
 		default:
 			continue
 		}
-		req.Metrics = append(req.Metrics, pm)
+		pms = append(pms, pm)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, grpcReportTimeout)
 	defer cancel()
-	if a.realIP != "" {
-		callCtx = metadata.AppendToOutgoingContext(callCtx, "x-real-ip", a.realIP)
+	if a.grpcRealIP != "" {
+		callCtx = metadata.AppendToOutgoingContext(callCtx, "x-real-ip", a.grpcRealIP)
 	}
 
-	_, err := pb.NewMetricsClient(a.grpcConn).UpdateMetrics(callCtx, req)
-	if err == nil {
-		for _, m := range metrics {
-			if m.MType == models.Counter && m.Delta != nil {
-				a.updateCounter(m.ID, -*m.Delta)
-			}
-		}
-		return true
+	req := pb.UpdateMetricsRequest_builder{Metrics: pms}.Build()
+	if _, err := pb.NewMetricsClient(a.grpcConn).UpdateMetrics(callCtx, req); err != nil {
+		return err
 	}
 
-	if status.Code(err) == codes.Unavailable {
-		slog.Warn("grpc server unavailable, falling back to http", "error", err)
-		return false
-	}
-
-	slog.Error("grpc update failed", "error", err)
-	return true
+	a.resetCounters(metrics)
+	return nil
 }
 
 func grpcTarget(addr string) string {

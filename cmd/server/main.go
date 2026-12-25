@@ -32,6 +32,7 @@ import (
 	"github.com/soheilhy/cmux"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 )
 
 var (
@@ -47,6 +48,8 @@ var (
 	cryptoKey       = flag.String("crypto-key", "", "path to RSA private key PEM for decrypting request bodies")
 	trustedSubnet   = flag.String("t", "", "trusted subnet CIDR for incoming metrics")
 	grpcAddress     = flag.String("grpc-a", "", "gRPC server address (default: multiplexed with HTTP on -a)")
+	grpcTLSCert     = flag.String("grpc-tls-cert", "", "path to TLS certificate PEM for the gRPC server")
+	grpcTLSKey      = flag.String("grpc-tls-key", "", "path to TLS private key PEM for the gRPC server")
 	configFile      = flag.String("c", "", "path to JSON configuration file")
 )
 
@@ -106,6 +109,8 @@ func run() (retErr error) {
 	cryptoKeyPath := shared.Resolve(explicit["crypto-key"], *cryptoKey, cfg.CryptoKey, fileCfg.CryptoKey)
 	trustedSubnetCIDR := shared.Resolve(explicit["t"], *trustedSubnet, cfg.TrustedSubnet, fileCfg.TrustedSubnet)
 	grpcAddr := shared.Resolve(explicit["grpc-a"] || explicit["grpc-address"], *grpcAddress, cfg.GRPCAddress, fileCfg.GRPCAddress)
+	grpcTLSCertPath := shared.Resolve(explicit["grpc-tls-cert"], *grpcTLSCert, cfg.GRPCTLSCert, fileCfg.GRPCTLSCert)
+	grpcTLSKeyPath := shared.Resolve(explicit["grpc-tls-key"], *grpcTLSKey, cfg.GRPCTLSKey, fileCfg.GRPCTLSKey)
 
 	ctx := context.Background()
 
@@ -235,7 +240,19 @@ func run() (retErr error) {
 	root = middleware.TrustedSubnetMiddleware(root, trustedNet)
 	root = middleware.ResponseHashMiddleware(root, key)
 
-	grpcSrv := grpc.NewServer(grpc.UnaryInterceptor(grpcserver.TrustedSubnetUnaryInterceptor(trustedNet)))
+	if (grpcTLSCertPath == "") != (grpcTLSKeyPath == "") {
+		return errors.New("grpc-tls-cert and grpc-tls-key must be set together")
+	}
+	var grpcOpts []grpc.ServerOption
+	if grpcTLSCertPath != "" {
+		tlsCreds, err := credentials.NewServerTLSFromFile(grpcTLSCertPath, grpcTLSKeyPath)
+		if err != nil {
+			return fmt.Errorf("load grpc tls credentials: %w", err)
+		}
+		grpcOpts = append(grpcOpts, grpc.Creds(tlsCreds))
+	}
+	grpcOpts = append(grpcOpts, grpc.UnaryInterceptor(grpcserver.TrustedSubnetUnaryInterceptor(trustedNet)))
+	grpcSrv := grpc.NewServer(grpcOpts...)
 	var grpcNotifier grpcserver.AuditNotifier
 	if notifier != nil {
 		grpcNotifier = notifier
@@ -280,7 +297,11 @@ func run() (retErr error) {
 		}()
 	}
 
-	sg.Infow("server started", "address", addr, "grpc_address", grpcAddr)
+	grpcLogAddr := grpcAddr
+	if grpcLogAddr == "" {
+		grpcLogAddr = addr
+	}
+	sg.Infow("server started", "address", addr, "grpc_address", grpcLogAddr)
 
 	select {
 	case err := <-serveErr:

@@ -1,12 +1,15 @@
+// Package grpcserver реализует gRPC-сервер приёма метрик.
 package grpcserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 
 	models "github.com/Gilfoyle3301/gometrics/internal/model"
 	pb "github.com/Gilfoyle3301/gometrics/internal/proto"
+	"github.com/Gilfoyle3301/gometrics/internal/service"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -22,20 +25,17 @@ type AuditNotifier interface {
 
 type Server struct {
 	pb.UnimplementedMetricsServer
-	storage models.Storage
-	logger  *zap.SugaredLogger
-	audit   AuditNotifier
+	batch *service.Metrics
 }
 
 func New(storage models.Storage, logger *zap.SugaredLogger, notifier AuditNotifier) *Server {
-	s := &Server{
-		storage: storage,
-		logger:  logger,
-	}
+	var audit service.AuditNotifier
 	if notifier != nil {
-		s.audit = notifier
+		audit = notifier
 	}
-	return s
+	return &Server{
+		batch: service.NewMetrics(storage, logger, audit),
+	}
 }
 
 func (s *Server) UpdateMetrics(ctx context.Context, req *pb.UpdateMetricsRequest) (*pb.UpdateMetricsResponse, error) {
@@ -48,26 +48,14 @@ func (s *Server) UpdateMetrics(ctx context.Context, req *pb.UpdateMetricsRequest
 		batch = append(batch, *metric)
 	}
 
-	if len(batch) == 0 {
-		return &pb.UpdateMetricsResponse{}, nil
-	}
-
-	if err := s.storage.UpdateBatch(ctx, batch); err != nil {
-		if s.logger != nil {
-			s.logger.Errorw("failed to update metrics batch", "error", err)
+	if err := s.batch.UpdateBatch(ctx, batch, clientIP(ctx)); err != nil {
+		if errors.Is(err, service.ErrInvalidMetric) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "internal error")
 	}
 
-	names := make([]string, 0, len(batch))
-	for i := range batch {
-		names = append(names, batch[i].ID)
-	}
-	if s.audit != nil {
-		s.audit.Notify(names, clientIP(ctx))
-	}
-
-	return &pb.UpdateMetricsResponse{}, nil
+	return pb.UpdateMetricsResponse_builder{}.Build(), nil
 }
 
 func fromProto(m *pb.Metric) (*models.Metrics, error) {
@@ -89,9 +77,6 @@ func fromProto(m *pb.Metric) (*models.Metrics, error) {
 		return nil, fmt.Errorf("unsupported metric type: %s", m.GetType())
 	}
 
-	if err := models.ValidateMetric(metric); err != nil {
-		return nil, err
-	}
 	return metric, nil
 }
 

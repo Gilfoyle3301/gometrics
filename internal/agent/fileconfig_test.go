@@ -17,7 +17,8 @@ func TestLoadFileConfigAllFields(t *testing.T) {
 		"key": "secret",
 		"crypto_key": "/tmp/public.pem",
 		"rate_limit": 5,
-		"grpc_address": "localhost:9090"
+		"grpc_address": "localhost:9090",
+		"grpc_tls_ca": "/tmp/ca.pem"
 	}`
 	path := filepath.Join(t.TempDir(), "config.json")
 	require.NoError(t, os.WriteFile(path, []byte(data), 0o644))
@@ -39,6 +40,8 @@ func TestLoadFileConfigAllFields(t *testing.T) {
 	assert.Equal(t, 5, *cfg.RateLimit)
 	require.NotNil(t, cfg.GRPCAddress)
 	assert.Equal(t, "localhost:9090", *cfg.GRPCAddress)
+	require.NotNil(t, cfg.GRPCTLSCA)
+	assert.Equal(t, "/tmp/ca.pem", *cfg.GRPCTLSCA)
 }
 
 func TestLoadFileConfigEmptyPath(t *testing.T) {
